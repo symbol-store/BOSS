@@ -26,10 +26,11 @@ inline constexpr char const* const AnyHead = "FBP[vNqRLj4n11i?p@-4i:!!H_cTcW;";
 } // namespace experimental
 
 template <typename ExpressionSystem = DefaultExpressionSystem> class ExtensibleExpressionBuilder {
-  Symbol const s;
+  Symbol s;
 
 public:
   explicit ExtensibleExpressionBuilder(Symbol const& s) : s(s) {};
+  explicit ExtensibleExpressionBuilder(Symbol&& s) : s(::std::move(s)) {};
   explicit ExtensibleExpressionBuilder(const ::std::string& s) : s(Symbol(s)) {};
   /**
    * This thing is a bit hacky: when construction Expression, some standard
@@ -79,8 +80,12 @@ public:
    * build expression from dynamic arguments (or no arguments)
    */
   typename ExpressionSystem::ComplexExpression
-  operator()(typename ExpressionSystem::ExpressionArguments&& argList /*a*/) const {
+  operator()(typename ExpressionSystem::ExpressionArguments&& argList /*a*/) const& {
     return {s, {}, ::std::move(argList)};
+  }
+  typename ExpressionSystem::ComplexExpression
+  operator()(typename ExpressionSystem::ExpressionArguments&& argList /*a*/) && {
+    return {::std::move(s), {}, ::std::move(argList)};
   }
 
   /**
@@ -363,6 +368,19 @@ template <typename Subject, typename E,
                            int> = 0>
 Transformer operator<<(Subject&& subject, E&& pattern) {
   return std::forward<Subject>(subject) < std::forward<E>(pattern);
+}
+// ComplexExpression cannot be copied, so the templates above reject a const pattern.
+template <typename Subject, std::enable_if_t<!std::is_same_v<std::decay_t<Subject>, Transformer> &&
+                                                 std::is_convertible_v<Subject&&, Expression>,
+                                             int> = 0>
+Transformer operator<(Subject&& subject, ComplexExpression const& pattern) {
+  return Transformer(Expression(std::forward<Subject>(subject)), sentinel::AnyHead) < pattern;
+}
+template <typename Subject, std::enable_if_t<!std::is_same_v<std::decay_t<Subject>, Transformer> &&
+                                                 std::is_convertible_v<Subject&&, Expression>,
+                                             int> = 0>
+Transformer operator<<(Subject&& subject, ComplexExpression const& pattern) {
+  return std::forward<Subject>(subject) < pattern;
 }
 
 template <typename EvaluateFunctionType> struct Recurse {
