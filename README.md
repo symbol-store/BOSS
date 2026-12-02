@@ -29,12 +29,24 @@ This example needs CMake 3.28 or newer, because ArrowComputeEngine requires it.
 
 ```bash
 git clone https://github.com/symbol-store/BOSS
-cmake -S BOSS -B build -DBOSS_DEFAULT_ENGINES=ArrowComputeEngine
+cmake -S BOSS -B build -DBOSS_DEFAULT_ENGINES=ArrowCompute
 cmake --build build
 cd build
 curl -sL 'https://github.com/owid/covid-19-data/blob/master/public/data/owid-covid-data.csv?raw=true' \
   | cut -d, -f1,4,12 > owid-covid-data.csv
 ./boss -p '(ToStatus (Name (Materialize (OrderBy (Project (Load "owid-covid-data.csv") iso_code date (Int date) new_cases_per_million) (keys iso_code |cast(date, {to_type=int32, allow_int_overflow=true, allow_time_truncate=true, allow_time_overflow=true, allow_decimal_truncate=true, allow_float_truncate=true, allow_invalid_utf8=true})|))) sorted))' -p '(Join (GroupBy (Name (Pairwise (Cumulate (ByName sorted) (sum new_cases_per_million)) smoothed_new_cases_per_million |sum(new_cases_per_million)| 7) smoothed) (max smoothed_new_cases_per_million) date) (ByName smoothed) (Equal date date) (Equal |max(smoothed_new_cases_per_million)| smoothed_new_cases_per_million))'
+```
+
+`BOSS_DEFAULT_ENGINES` lists the default engine pipeline by the engine names that
+`SetDefaultEnginePipeline` takes: CMake builds `ArrowCompute` from the repository
+`symbol-store/ArrowComputeEngine`, and BOSS loads it from `libArrowComputeEngine.so`. A bracket
+group such as `[RefinableSynopsis;RecordQuery]` becomes the pipeline entry
+`(RefinableSynopsis RecordQuery)`. The arguments of a group are symbols, integers, `"strings"`
+that contain neither `\` nor `"`, and further groups. Quote the whole value in the shell, which
+would otherwise split it at each `;`:
+
+```bash
+cmake -S BOSS -B build '-DBOSS_DEFAULT_ENGINES=[RefinableSynopsis;RecordQuery];ArrowCompute'
 ```
 
 ## Testing your engine

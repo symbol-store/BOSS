@@ -71,6 +71,12 @@ static void* dlsym(void* hModule, LPCSTR lpProcName) {
 
 #include <spdlog/spdlog.h>
 
+// CMake generates this header from BOSS_DEFAULT_ENGINES for some targets only. A target without
+// it starts with an empty default engine pipeline.
+#if __has_include("BOSSDefaultEnginePipeline.hpp")
+#include "BOSSDefaultEnginePipeline.hpp"
+#endif
+
 namespace boss {
 namespace engines {
 struct LibraryAndFunctions {
@@ -753,12 +759,8 @@ class BootstrapEngine : public Engine {
 
 public:
   BootstrapEngine() {
-#ifdef BOSS_DEFAULT_ENGINE_LIBS
-    // BOSS_DEFAULT_ENGINE_LIBS expands to comma-separated string literals, so iterate them as
-    // pointers and store each as a string entry, the form SetDefaultEnginePipeline uses for a path.
-    for(auto const* library : {BOSS_DEFAULT_ENGINE_LIBS}) {
-      defaultEnginePipeline.emplace_back(library);
-    }
+#if __has_include("BOSSDefaultEnginePipeline.hpp")
+    defaultEnginePipeline = CompiledDefaultEnginePipeline::entries();
 #endif
   }
   ~BootstrapEngine() = default;

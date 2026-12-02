@@ -42,6 +42,7 @@ set(CMAKE_BUILD_TYPE "${CMAKE_BUILD_TYPE}" CACHE STRING
 ############################### External Projects ###############################
 
 include(ExternalProject)
+include(${CMAKE_CURRENT_SOURCE_DIR}/DefaultEnginePipeline.cmake)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT OR
    CMAKE_INSTALL_PREFIX STREQUAL "/usr/local" OR
@@ -315,7 +316,7 @@ if(NOT DISABLE_REPL AND MAKE_FOUND)
       -fsanitize=thread -fno-omit-frame-pointer -g)
     target_link_options(boss_concurrency_stress PRIVATE -fsanitize=thread)
     # Set the properties the common-target loop would otherwise provide. Deliberately NOT
-    # added to AllTargets: that would bake in BOSS_DEFAULT_ENGINE_LIBS, making the harness
+    # added to AllTargets: that would bake in the default engine pipeline, making the harness
     # auto-load engines and lose its engine-independence.
     target_link_libraries(boss_concurrency_stress Threads::Threads)
     set_target_properties(boss_concurrency_stress PROPERTIES
@@ -349,6 +350,13 @@ if(NOT DISABLE_REPL AND MAKE_FOUND)
     ${_chibi_prefix}/lib/${_host_chibi_library})
 endif()
 add_dependencies(Tests catch2)
+# BOSSTests.cpp checks the expressions that the header generated for this value constructs.
+boss_write_default_engine_pipeline_header(
+  [==[[RefinableSynopsis;RecordQuery];FITSDK;[Head;Symbol;42;-7;"some text";[Inner;x;1]]]==]
+  DefaultEnginePipelineTestCase
+  ${CMAKE_BINARY_DIR}/DefaultEnginePipelineTestCase/DefaultEnginePipelineTestCase.hpp
+  _test_case_engine_names)
+target_include_directories(Tests PRIVATE ${CMAKE_BINARY_DIR}/DefaultEnginePipelineTestCase)
 
 # MSVC: SHARED, because CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS exports nothing from a MODULE library.
 if(MSVC)
@@ -406,42 +414,28 @@ endif()
 
 ########################## Default Engine Libraries ############################
 
-set(BOSS_DEFAULT_ENGINES "" CACHE STRING "Default engine library names (semicolon-separated)")
-if(NOT BOSS_DEFAULT_ENGINES STREQUAL "")
-  set(_default_engine_defs "")
-  foreach(_eng IN LISTS BOSS_DEFAULT_ENGINES)
-    # Each name is interpolated twice: into the BOSS_DEFAULT_ENGINE_LIBS string literal below,
-    # and into a "symbol-store/<name>" repository to fetch. A quote would break out of the
-    # literal, and a slash or whitespace would silently fetch something other than intended, so
-    # reject anything that is not a plain identifier rather than generating either.
-    if(NOT _eng MATCHES "^[A-Za-z0-9_.+-]+$")
-      message(FATAL_ERROR
-        "BOSS_DEFAULT_ENGINES entry '${_eng}' is not a plain engine name. Expected only letters, "
-        "digits and _ . + - (for example ArrowComputeEngine); got characters that would corrupt "
-        "the generated BOSS_DEFAULT_ENGINE_LIBS definition or the engine repository name.")
-    endif()
-    list(APPEND _default_engine_defs "${CMAKE_BINARY_DIR}/${CMAKE_SHARED_MODULE_PREFIX}${_eng}${CMAKE_SHARED_MODULE_SUFFIX}")
-  endforeach()
-  string(JOIN "\",\"" _default_engine_init ${_default_engine_defs})
-  set(_default_engine_init "\"${_default_engine_init}\"")
-  foreach(Target IN LISTS AllTargets)
-    target_compile_definitions(${Target} PRIVATE BOSS_DEFAULT_ENGINE_LIBS=${_default_engine_init})
-  endforeach()
-  # An engine that BOSS_BUILD_ENGINES already lists, possibly pinned to a branch, must not be
-  # added again: a second ExternalProject_Add with the same name fails configuration.
-  foreach(_eng IN LISTS BOSS_DEFAULT_ENGINES)
-    set(_default_engine_is_listed FALSE)
-    foreach(_listed_engine IN LISTS BOSS_BUILD_ENGINES)
-      string(REGEX REPLACE "([^/]+)/([^:]+):?(.*)" "\\2" _listed_engine_name ${_listed_engine})
-      if(_listed_engine_name STREQUAL _eng)
-        set(_default_engine_is_listed TRUE)
-      endif()
-    endforeach()
-    if(NOT _default_engine_is_listed)
-      list(APPEND BOSS_BUILD_ENGINES "symbol-store/${_eng}")
+set(BOSS_DEFAULT_ENGINES "" CACHE STRING
+  "Default engine pipeline: engine names such as ArrowCompute and groups [Head;argument;...] (semicolon-separated)")
+set(_default_engine_pipeline_directory ${CMAKE_BINARY_DIR}/DefaultEnginePipeline)
+boss_write_default_engine_pipeline_header("${BOSS_DEFAULT_ENGINES}" CompiledDefaultEnginePipeline
+  ${_default_engine_pipeline_directory}/BOSSDefaultEnginePipeline.hpp _default_engine_names)
+foreach(Target IN LISTS AllTargets)
+  target_include_directories(${Target} PRIVATE ${_default_engine_pipeline_directory})
+endforeach()
+# An engine that BOSS_BUILD_ENGINES already lists, possibly pinned to a branch, must not be
+# added again: a second ExternalProject_Add with the same name fails configuration.
+foreach(_eng IN LISTS _default_engine_names)
+  set(_default_engine_is_listed FALSE)
+  foreach(_listed_engine IN LISTS BOSS_BUILD_ENGINES)
+    string(REGEX REPLACE "([^/]+)/([^:]+):?(.*)" "\\2" _listed_engine_name ${_listed_engine})
+    if(_listed_engine_name STREQUAL "${_eng}Engine")
+      set(_default_engine_is_listed TRUE)
     endif()
   endforeach()
-endif()
+  if(NOT _default_engine_is_listed)
+    list(APPEND BOSS_BUILD_ENGINES "symbol-store/${_eng}Engine")
+  endif()
+endforeach()
 
 ############################ Targets Common Properties ############################
 
@@ -545,8 +539,7 @@ foreach(Engine IN LISTS BOSS_BUILD_ENGINES)
     DOWNLOAD_DIR $ENV{HOME}/.cmake-downloads/${CMAKE_PROJECT_NAME}
     CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${BOSS_BINARY_DIR}/engines $<IF:$<CONFIG:>,,-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}> -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}  -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS} -DBOSS_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -DBOSS_SOURCE_REPOSITORY=${CMAKE_CURRENT_SOURCE_DIR} -DBOSS_SOURCE_BRANCH=${BOSS_CHECKOUT_BRANCH}
   )
-  # Copy the built engine next to the BOSS binaries, to the absolute path that
-  # BOSS_DEFAULT_ENGINE_LIBS names. This is an ExternalProject step chained after
+  # Copy the built engine next to the BOSS binaries. This is an ExternalProject step chained after
   # the install step rather than a POST_BUILD command on a step target, so it runs whenever
   # the engine project is built, on every generator.
   ExternalProject_Add_Step(${EngineName} copy_to_binary_dir

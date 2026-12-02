@@ -5,6 +5,7 @@
 #include "../Source/Serialization.hpp"
 #include "../Source/UnicodeEscapes.hpp"
 #include "../Source/Utilities.hpp"
+#include "DefaultEnginePipelineTestCase.hpp"
 
 #include <algorithm>
 #include <array>
@@ -739,6 +740,13 @@ TEST_CASE("Default engine pipeline replacement", "[pipeline]") {
   // The integer makes the update invalid, so it is rejected before the pipeline changes.
   CHECK_THROWS(engine.evaluate("SetDefaultEnginePipeline"_("third.so", 42)));
   CHECK(currentPipeline() == "List"_("second.so", "Second"_));
+}
+
+TEST_CASE("CMake translates BOSS_DEFAULT_ENGINES into pipeline entries", "[pipeline]") {
+  CHECK("List"_(boss::engines::DefaultEnginePipelineTestCase::entries()) ==
+        "List"_(
+            "RefinableSynopsis"_("RecordQuery"_), "FITSDK"_,
+            "Head"_("Symbol"_, int64_t(42), int64_t(-7), "some text", "Inner"_("x"_, int64_t(1)))));
 }
 
 namespace {
