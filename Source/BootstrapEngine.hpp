@@ -63,6 +63,7 @@ static void* dlsym(void* hModule, LPCSTR lpProcName) {
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -98,6 +99,8 @@ struct EngineDispatchCoordination {
   // dispatch is in flight. finishReconfiguration tears them down before it clears
   // reconfigurationInProgress.
   std::vector<LibraryAndFunctions> librariesAwaitingTeardown BOSS_GUARDED_BY(engineStateMutex);
+  boss::concurrency::SharedMutex enginesInCallMutex;
+  std::unordered_multiset<Expression const*> enginesInCall BOSS_GUARDED_BY(enginesInCallMutex);
 };
 EngineDispatchCoordination& engineDispatchCoordination();
 
@@ -240,17 +243,35 @@ class BootstrapEngine : public Engine {
     }
   };
 
+  static string busyEngines() {
+    auto& coordination = engineDispatchCoordination();
+    auto const lock = boss::concurrency::SharedLock(coordination.enginesInCallMutex);
+    auto engineNames = std::set<string>();
+    for(auto const* pipelineEntry : coordination.enginesInCall) {
+      engineNames.insert(engineNameForLog(*pipelineEntry));
+    }
+    auto names = string();
+    for(auto const& engineName : engineNames) {
+      names += (names.empty() ? "" : ", ") + engineName;
+    }
+    return names;
+  }
+
   /// Throws while a dispatch is in flight or another reconfiguration is running, and
   /// otherwise sets reconfigurationInProgress until the ReconfigurationEnd object of this
   /// reconfiguration clears it. The caller holds the exclusive lock, so no dispatch can start
   /// between the checks and the setting of the flag.
   void beginReconfiguration(char const* operatorName) {
     if(evaluationsInFlight.load() > 0) {
+      auto const busyEngineNames = busyEngines();
       throw runtime_error(
           string(operatorName) +
           " is only valid while no engine dispatch is in flight. Engine calls run without the "
           "engine-state lock, so a reconfiguration now would reset or unload an engine during a "
-          "concurrent call. Wait until no engine dispatch is running.");
+          "concurrent call. Wait until no engine dispatch is running." +
+          (busyEngineNames.empty()
+               ? ""
+               : " These engines have not returned yet: " + busyEngineNames + "."));
     }
     if(reconfigurationInProgress.load()) {
       throw runtime_error(
@@ -496,9 +517,31 @@ class BootstrapEngine : public Engine {
 
   static ExpressionHandle callEngine(LibraryAndFunctions::EntryPoint entryPoint,
                                      Expression const& pipelineEntry, BOSSExpression* input) {
+    class EngineCallRecord {
+    public:
+      explicit EngineCallRecord(Expression const& pipelineEntry) {
+        auto& coordination = engineDispatchCoordination();
+        auto const lock = boss::concurrency::UniqueLock(coordination.enginesInCallMutex);
+        record = coordination.enginesInCall.insert(&pipelineEntry);
+      }
+      ~EngineCallRecord() {
+        auto& coordination = engineDispatchCoordination();
+        auto const lock = boss::concurrency::UniqueLock(coordination.enginesInCallMutex);
+        coordination.enginesInCall.erase(record);
+      }
+      EngineCallRecord(EngineCallRecord const&) = delete;
+      EngineCallRecord(EngineCallRecord&&) = delete;
+      EngineCallRecord& operator=(EngineCallRecord const&) = delete;
+      EngineCallRecord& operator=(EngineCallRecord&&) = delete;
+
+    private:
+      std::unordered_multiset<Expression const*>::iterator record;
+    };
+
     logEngineExpression(pipelineEntry, input, false);
     auto output = ExpressionHandle(nullptr, &freeBOSSExpression);
     try {
+      auto const engineCall = EngineCallRecord(pipelineEntry);
       output = ExpressionHandle(entryPoint(input), &freeBOSSExpression);
     } catch(std::exception const& exception) {
       if(engineDispatchLog().should_log(spdlog::level::debug)) {
@@ -769,11 +812,10 @@ public:
   BootstrapEngine& operator=(BootstrapEngine const&) = delete;
   BootstrapEngine& operator=(BootstrapEngine&&) = delete;
 
-  auto evaluateArguments(ComplexExpression&& expr) {
+  void evaluateArguments(ComplexExpression& expr) {
     std::transform(make_move_iterator(begin(expr.getArguments())),
                    make_move_iterator(end(expr.getArguments())), begin(expr.getArguments()),
                    [this](auto&& e) { return evaluate(std::forward<decltype(e)>(e), false); });
-    return std::move(expr);
   }
 
   // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
@@ -800,16 +842,29 @@ public:
             entry.clone(boss::expressions::CloneReason::EVALUATE_CONST_EXPRESSION));
       }
     }
-    auto wrappedE = !pipelineArgs.empty()
+    auto const wrapsRootExpression = !pipelineArgs.empty();
+    auto wrappedE = wrapsRootExpression
                         ? "EvaluateInEngines"_("List"_(std::move(pipelineArgs)), std::move(e))
                         : std::move(e);
     return visit(overload(
-                     [this, isRootExpression](ComplexExpression&& unevaluatedE) -> Expression {
+                     [this, isRootExpression, wrapsRootExpression,
+                      &e](ComplexExpression&& unevaluatedE) -> Expression {
                        if(isLeftUnevaluated(unevaluatedE, isRootExpression)) {
                          return std::move(unevaluatedE);
                        }
                        auto const& op = registeredOperators.at(unevaluatedE.getHead());
-                       return op(evaluateArguments(std::move(unevaluatedE)));
+                       try {
+                         evaluateArguments(unevaluatedE);
+                         return op(std::move(unevaluatedE));
+                       } catch(...) {
+                         // Hands the expression back, possibly partly evaluated, so that the
+                         // caller can report it. An operator that moved out of its argument before
+                         // throwing hands back an empty expression.
+                         e = wrapsRootExpression
+                                 ? std::move(*prev(unevaluatedE.getArguments().end()))
+                                 : Expression(std::move(unevaluatedE));
+                         throw;
+                       }
                      },
                      [](auto&& e) -> Expression { return e; }),
                  std::forward<Expression>(wrappedE));

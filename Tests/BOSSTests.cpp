@@ -831,7 +831,8 @@ TEST_CASE("Reconfiguration and engine dispatch refuse to overlap", "[engines][co
   std::stringstream singletonResetOutput;
   singletonResetOutput << boss::evaluate("ResetEngines"_());
   CHECK_THAT(singletonResetOutput.str(),
-             Catch::Matchers::ContainsSubstring("no engine dispatch is in flight"));
+             Catch::Matchers::StartsWith("(ErrorWhenEvaluatingExpression (ResetEngines)") &&
+                 Catch::Matchers::ContainsSubstring("no engine dispatch is in flight"));
   scriptableEngine.releasePausedCall();
   CHECK(pausedDispatch.get() == std::int64_t {1});
 
@@ -861,8 +862,10 @@ TEST_CASE("Reconfiguration is refused during a dispatch through the default pipe
   scriptableEngine.requireCallPaused();
   CHECK_THROWS_WITH(engine.evaluate("SetDefaultEnginePipeline"_("Scriptable"_)),
                     Catch::Matchers::ContainsSubstring("no engine dispatch is in flight"));
-  CHECK_THROWS_WITH(engine.evaluate("ResetEngines"_()),
-                    Catch::Matchers::ContainsSubstring("no engine dispatch is in flight"));
+  CHECK_THROWS_WITH(
+      engine.evaluate("ResetEngines"_()),
+      Catch::Matchers::ContainsSubstring("no engine dispatch is in flight") &&
+          Catch::Matchers::ContainsSubstring("These engines have not returned yet: Scriptable."));
   scriptableEngine.releasePausedCall();
   CHECK(pausedEvaluation.get() == std::int64_t {1});
   CHECK(engine.evaluate("ResetEngines"_()) == std::string("okay"));

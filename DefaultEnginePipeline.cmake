@@ -4,7 +4,7 @@
 
 set(BOSS_DEFAULT_ENGINE_NAME_PATTERN "^[A-Za-z0-9_.+-]+$")
 
-function(boss_default_engine_argument_to_cxx argument cxx_variable)
+function(boss_translate_default_engine_argument argument cxx_variable)
   if(argument MATCHES "^-?[0-9]+$")
     # math normalizes leading zeros, which C++ would read as an octal literal.
     math(EXPR integer "${argument}")
@@ -12,7 +12,7 @@ function(boss_default_engine_argument_to_cxx argument cxx_variable)
   elseif(argument MATCHES "^\"[^\"\\\\]*\"$")
     set(cxx "${argument}")
   elseif(argument MATCHES "^\\[")
-    boss_default_engine_group_to_cxx("${argument}" cxx group_head)
+    boss_translate_default_engine_group("${argument}" cxx group_head)
   elseif(argument MATCHES "${BOSS_DEFAULT_ENGINE_NAME_PATTERN}")
     set(cxx "\"${argument}\"_")
   else()
@@ -23,7 +23,7 @@ function(boss_default_engine_argument_to_cxx argument cxx_variable)
   set(${cxx_variable} "${cxx}" PARENT_SCOPE)
 endfunction()
 
-function(boss_default_engine_group_to_cxx group cxx_variable head_variable)
+function(boss_translate_default_engine_group group cxx_variable head_variable)
   if(NOT group MATCHES "^\\[(.*)\\]$")
     message(FATAL_ERROR "BOSS_DEFAULT_ENGINES group '${group}' has unbalanced brackets.")
   endif()
@@ -41,7 +41,7 @@ function(boss_default_engine_group_to_cxx group cxx_variable head_variable)
   set(arguments_cxx "")
   set(separator "")
   foreach(argument IN LISTS elements)
-    boss_default_engine_argument_to_cxx("${argument}" argument_cxx)
+    boss_translate_default_engine_argument("${argument}" argument_cxx)
     string(APPEND arguments_cxx "${separator}${argument_cxx}")
     set(separator ", ")
   endforeach()
@@ -57,7 +57,7 @@ function(boss_write_default_engine_pipeline_header engines struct_name header_pa
   set(engine_names "")
   foreach(entry IN LISTS engines)
     if(entry MATCHES "^\\[")
-      boss_default_engine_group_to_cxx("${entry}" entry_cxx engine_name)
+      boss_translate_default_engine_group("${entry}" entry_cxx engine_name)
     elseif(entry MATCHES "${BOSS_DEFAULT_ENGINE_NAME_PATTERN}")
       set(entry_cxx "boss::Symbol(\"${entry}\")")
       set(engine_name "${entry}")
@@ -79,7 +79,7 @@ namespace boss::engines {
 struct @struct_name@ {
   static boss::ExpressionArguments entries() {
     using boss::utilities::operator""_;
-    boss::ExpressionArguments pipeline;
+    auto pipeline = boss::ExpressionArguments();
 @statements@    return pipeline;
   }
 };
